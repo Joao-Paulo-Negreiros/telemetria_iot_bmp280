@@ -177,5 +177,6 @@ docs/relatorios/      → relatório técnico de funcionamento
 
 ## 👤 Autor
 
-**João Paulo Negreiros**, bolsista BIA, UFC Campus Russas
+**João Paulo Negreiros**, graduando em Engenharia de Software e bolsista BIA, UFC Campus Russas
+
 Orientador: Prof. Me. Luiz Carlos Magalhães Olímpio, Laboratório de Reabilitação e Durabilidade das Construções (LAREB), UFC Campus Russas
