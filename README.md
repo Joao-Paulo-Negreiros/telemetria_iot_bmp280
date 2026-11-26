@@ -2,7 +2,7 @@
 
 Estação de monitoramento ambiental de baixo custo, baseada em **ESP32**, que mede temperatura, umidade, pressão e qualidade do ar em salas do campus. Cada leitura é gravada num **cartão microSD** e enviada por **HTTPS** para uma **API REST em Java/Spring Boot**, que persiste os dados no **PostgreSQL (Supabase)** e mantém uma cópia no **Google Sheets**.
 
-Projeto desenvolvido na **Bolsa de Iniciação Acadêmica (BIA/PRAE) da UFC Campus Russas**, sob orientação do Prof. Luiz Carlos Magalhães Olímpio, como fonte de dados para o projeto **FM-BIM** (modelagem informatizada em apoio à gestão sustentável do campus).
+Projeto desenvolvido na **Bolsa de Iniciação Acadêmica (BIA/PRAE) da UFC Campus Russas**, sob orientação do Prof. Me. Luiz Carlos Magalhães Olímpio (LAREB/UFC Russas), como fonte de dados para o projeto **FM-BIM** (modelagem informatizada em apoio à gestão sustentável do campus).
 
 > Apresentado nos **XI Encontros Universitários da UFC Russas** (trilha IDTI, 2026), com resumo aprovado com nota 9,0 e apresentação oral avaliada com média 9,5.
 
@@ -101,7 +101,7 @@ A estação foi comparada com um datalogger comercial **TZ-TempU03** (exatidão 
 |---|---|---|---|
 | 1 | 25/09 – 05/10/2026 | Operação contínua, ciclo de 5 min | 2.228 leituras válidas (sem referência) |
 | 2 | 13 – 14/10/2026 | Sala isolada, sem climatização | 126 pares com o datalogger |
-| 3 | 09 – 13/11/2026 | Laboratório Lareb, climatizado | ~97 h contínuas, ciclo de 2 min, 2.555 registros na nuvem |
+| 3 | 09 – 13/11/2026 | Laboratório LAREB, climatizado | ~97 h contínuas, ciclo de 2 min, 2.555 registros na nuvem |
 
 **Principais resultados**
 
@@ -178,4 +178,4 @@ docs/relatorios/      → relatório técnico de funcionamento
 ## 👤 Autor
 
 **João Paulo Negreiros**, bolsista BIA, UFC Campus Russas
-Orientador: Prof. Luiz Carlos Magalhães Olímpio
+Orientador: Prof. Me. Luiz Carlos Magalhães Olímpio, Laboratório de Reabilitação e Durabilidade das Construções (LAREB), UFC Campus Russas
