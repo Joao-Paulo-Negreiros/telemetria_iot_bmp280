@@ -1,94 +1,181 @@
-# 📡 Telemetria IoT & Backend - FM-BIM UFC Russas
+# 📡 Telemetria IoT para monitoramento ambiental — UFC Campus Russas
 
-Este repositório contém a infraestrutura completa (Hardware, Firmware e Backend) de um sistema de Telemetria IoT ambiental. O projeto foi desenvolvido como parte das atividades da Bolsa de Iniciação Acadêmica (BIA), vinculado ao projeto **FM-BIM (Modelagem Informatizada em Apoio à Gestão Sustentável do Campus)** da Universidade Federal do Ceará - Campus Russas.
+Estação de monitoramento ambiental de baixo custo, baseada em **ESP32**, que mede temperatura, umidade, pressão e qualidade do ar em salas do campus. Cada leitura é gravada num **cartão microSD** e enviada por **HTTPS** para uma **API REST em Java/Spring Boot**, que persiste os dados no **PostgreSQL (Supabase)** e mantém uma cópia no **Google Sheets**.
 
-O objetivo do sistema é atuar como uma rede de sensores para coletar dados físicos (temperatura e pressão) das edificações universitárias, alimentando a tomada de decisão da prefeitura do Campus para otimizar o conforto ambiental e reduzir o desperdício de energia elétrica e recursos, integrando os dados ao gerenciamento de *facilities* via metodologia BIM.
+Projeto desenvolvido na **Bolsa de Iniciação Acadêmica (BIA/PRAE) da UFC Campus Russas**, sob orientação do Prof. Luiz Carlos Magalhães Olímpio, como fonte de dados para o projeto **FM-BIM** (modelagem informatizada em apoio à gestão sustentável do campus).
+
+> Apresentado nos **XI Encontros Universitários da UFC Russas** (trilha IDTI, 2026), com resumo aprovado com nota 9,0 e apresentação oral avaliada com média 9,5.
 
 ---
 
-## 🏗️ Arquitetura do Sistema
-
-O projeto adota uma arquitetura em camadas, garantindo baixo consumo energético na borda e alta disponibilidade na nuvem:
+## 🏗️ Arquitetura
 
 ```mermaid
 flowchart LR
-    subgraph "Borda (Hardware IoT)"
-        ESP[ESP32 DevKit V1]
-        BMP[Sensor BMP280\nTemperatura e Pressão]
-        DS[Sensor DS18B20\nSonda de Contato]
-        SD[Módulo MicroSD\nBackup local CSV]
-        
-        BMP -- I2C --> ESP
-        DS -- 1-Wire --> ESP
-        SD -- SPI --> ESP
+    subgraph Estacao["Estação (ESP32)"]
+        S1[BMP280<br/>temp. + pressão]
+        S2[AHT10<br/>temp. + umidade]
+        S3[AHT30 + ENS160<br/>temp., umidade, eCO₂, TVOC]
+        ESP[ESP32<br/>Deep Sleep 2 min]
+        SD[(microSD<br/>/dados.csv)]
+        S1 & S3 -- I²C principal --> ESP
+        S2 -- I²C secundário --> ESP
+        ESP -- SPI --> SD
     end
 
-    subgraph "Backend (Spring Boot)"
-        API[REST API\nPorta 8081]
-        Controller[SensorController\nPOST /api/sensor/enviar]
-        
-        API --> Controller
-    end
+    ESP -- "Wi-Fi · HTTPS POST (JSON)" --> API
 
-    subgraph "Nuvem (Supabase)"
-        DB[(PostgreSQL\nTabela: leitura_sensor)]
+    subgraph Nuvem
+        API[API REST<br/>Java 21 · Spring Boot<br/>Render]
+        DB[(PostgreSQL<br/>Supabase)]
+        GS[Google Apps Script<br/>→ Google Sheets]
+        API --> DB
+        API -. "@Async" .-> GS
     end
-
-    ESP -- "Wi-Fi (HTTP POST JSON)" --> API
-    Controller -- "Spring Data JPA" --> DB
 ```
 
+**Ciclo de funcionamento** (todo dentro do `setup()`, com `loop()` vazio):
+
+1. O ESP32 acorda do Deep Sleep e conecta ao Wi-Fi (timeout de 15 s).
+2. Lê os quatro sensores.
+3. Grava uma linha no `/dados.csv` do microSD **antes** de tentar o envio.
+4. Envia um único JSON por HTTPS para a API (timeout de 60 s).
+5. Desliga o Wi-Fi e volta a dormir por 120 s.
+
+A API salva a leitura no PostgreSQL, responde ao ESP32 e encaminha a cópia para o Google Sheets de forma assíncrona (`@Async`), para que o ESP32 não fique esperando o Google responder.
+
 ---
 
-## 📌 Pinagem do Hardware
+## 🔌 Hardware e pinagem
 
-| Componente | Pino ESP32 | Protocolo |
+| Componente | Função | Interface | Pinos (ESP32) |
+|---|---|---|---|
+| BMP280 (0x76) | Temperatura e pressão | I²C principal (`Wire`) | SDA 21 · SCL 22 |
+| Módulo AHT30 + ENS160 (0x53/0x52) | Temperatura, umidade, eCO₂ e TVOC | I²C principal (`Wire`) | SDA 21 · SCL 22 |
+| AHT10 | Temperatura e umidade | I²C secundário (`TwoWire(1)`) | SDA 16 · SCL 17 |
+| Módulo microSD | Registro local | SPI | CS 4 · SCK 18 · MISO 19 · MOSI 23 |
+
+O AHT10 fica num **barramento I²C separado** porque usa o mesmo endereço do AHT30 (0x38). Os dois controladores I²C do ESP32 resolvem o conflito sem multiplexador.
+
+Bibliotecas: `Adafruit_BMP280`, `Adafruit_AHTX0`, `ScioSense_ENS16x`, `SD`, `WiFiClientSecure`, `HTTPClient`.
+
+---
+
+## 🌐 API (Spring Boot)
+
+Base: `/api/sensor`
+
+| Método | Rota | Descrição |
 |---|---|---|
-| BMP280 — SDA | GPIO 21 | I2C |
-| BMP280 — SCL | GPIO 22 | I2C |
-| DS18B20 — DATA | GPIO 5 | 1-Wire |
-| DS18B20 — Pull-up | 4.7 kΩ entre DATA e VCC | — |
-| MicroSD — CS | GPIO 4 | SPI |
-| MicroSD — SCK | GPIO 18 | SPI |
-| MicroSD — MISO | GPIO 19 | SPI |
-| MicroSD — MOSI | GPIO 23 | SPI |
+| `POST` | `/validacao` | Recebe as leituras da estação (fluxo usado na campanha de novembro/2026) |
+| `GET` | `/validacao/dados` | Lista as leituras de validação |
+| `GET` | `/validacao/csv` | Exporta as leituras de validação em CSV |
+| `POST` | `/enviar` | Recebe leituras do fluxo histórico |
+| `GET` | `/dados` · `/csv` | Lista / exporta o fluxo histórico |
+| `DELETE` | `/limpar` | Apaga o fluxo histórico. **Exige o cabeçalho `X-Admin-Token`**, e fica desativada se o token não estiver configurado |
+
+Exemplo de payload enviado pelo ESP32:
+
+```json
+{
+  "temperaturaBmp": 27.41,
+  "pressao": 1008.62,
+  "temperaturaAht": 25.18,
+  "umidade": 58.3,
+  "temperaturaAht30": 29.35,
+  "umidadeAht30": 49.7,
+  "eco2": 412,
+  "tvoc": 9
+}
+```
+
+A data e a hora são atribuídas pelo backend, no fuso `America/Fortaleza`.
 
 ---
 
-## 🔋 Firmware — Comportamento (Versão de Produção)
+## 📊 Validação experimental
 
-✅ **Deep Sleep ativo** — o ESP32 acorda a cada 10 minutos (600 s), executa o ciclo completo de leitura e envio dentro do `setup()`, e volta a dormir. O `loop()` fica vazio por design.
+A estação foi comparada com um datalogger comercial **TZ-TempU03** (exatidão de ±0,5 °C, segundo o fabricante) em dois ambientes do campus:
 
-✅ **Backup local em SD** — a cada ciclo, as leituras são gravadas no arquivo `/telemetria_log.csv` no cartão SD (formato CSV com separador `;`). O log é cumulativo (append) e sobrevive a reinicializações e falhas de Wi-Fi.
+| Etapa | Período | Ambiente | Dados |
+|---|---|---|---|
+| 1 | 25/09 – 05/10/2026 | Operação contínua, ciclo de 5 min | 2.228 leituras válidas (sem referência) |
+| 2 | 13 – 14/10/2026 | Sala isolada, sem climatização | 126 pares com o datalogger |
+| 3 | 09 – 13/11/2026 | Laboratório Lareb, climatizado | ~97 h contínuas, ciclo de 2 min, 2.555 registros na nuvem |
 
-**Fluxo de um ciclo:**
-1. Acorda (boot ou wake do Deep Sleep)
-2. Inicializa sensores e cartão SD
-3. Conecta ao Wi-Fi (timeout de 15 s)
-4. Lê BMP280 (temperatura + pressão) e DS18B20 (temperatura de contato)
-5. Grava leitura no SD
-6. Envia leitura via HTTP POST para o backend (se Wi-Fi disponível)
-7. Desliga rádio Wi-Fi
-8. Entra em Deep Sleep por 600 s
+**Principais resultados**
 
-**Resiliência:** se o Wi-Fi falhar, as leituras são salvas apenas no SD sem interromper o ciclo — o dispositivo volta a dormir normalmente.
+- **Registro local:** na etapa 3, 92,9% das 2.749 leituras gravadas no microSD tinham correspondência na nuvem, e 100% dos registros da nuvem estavam no cartão. O microSD preservou as 194 leituras ausentes no registro remoto; a maior lacuna foi de 10 leituras seguidas, cerca de 26 min.
+- **Diagnóstico dos sensores de temperatura**, como desvio médio em relação ao datalogger (out. → nov.):
+  - **AHT10:** −0,19 → +0,39 °C. Dentro da exatidão da referência, sem necessidade de correção.
+  - **BMP280:** +1,06 → +2,47 °C. Desvio instável, por isso não é usado para temperatura.
+  - **AHT30:** +4,03 → +4,12 °C. Desvio alto, mas estável, provavelmente causado pelo aquecimento do ENS160 no mesmo módulo.
+- **Correção proposta para o AHT30:** subtrair 4,1 °C. O erro médio absoluto caiu de 4,03 para **0,24 °C** (out.) e de 4,12 para **0,49 °C** (nov.). No teste cruzado, com o desvio de uma campanha aplicado à outra, o erro ficou praticamente igual (0,23 e 0,51 °C).
+
+> eCO₂ e TVOC são **estimativas** do ENS160 e não foram validados contra instrumento de referência.
 
 ---
 
-## ⚙️ Configuração
+## ⚙️ Como configurar
 
-Crie o arquivo `firmware/esp32_telemetria/secrets.h` a partir do template:
+### Firmware (Arduino IDE)
+
+1. Instale as bibliotecas listadas acima.
+2. Copie `firmware/bmp_aht10/secrets.h.example` para `secrets.h`, na mesma pasta, e preencha:
+
+   ```cpp
+   #define WIFI_SSID     "NOME_DA_SUA_REDE"
+   #define WIFI_PASSWORD "SENHA_DA_SUA_REDE"
+   #define SERVER_URL    "https://SEU-BACKEND.onrender.com/api/sensor/validacao"
+   ```
+
+3. Grave `firmware/bmp_aht10/bmp_aht10.ino` no ESP32. O intervalo de coleta fica em `TEMPO_SONO_SEGUNDOS`.
+
+### Backend
+
+Localmente, copie `backend/src/main/resources/application.properties.example` para `application.properties` e preencha os valores. Em produção (Render, via `Dockerfile`), use variáveis de ambiente:
+
+| Variável | Uso |
+|---|---|
+| `SPRING_DATASOURCE_URL` | URL JDBC do pooler do Supabase |
+| `SPRING_DATASOURCE_USERNAME` · `SPRING_DATASOURCE_PASSWORD` | Credenciais do banco |
+| `GOOGLE_SCRIPT_URL` | URL de implantação do Google Apps Script |
+| `APP_ADMIN_TOKEN` | Token para a rota `DELETE /limpar` (opcional) |
 
 ```bash
-cp firmware/esp32_telemetria/secrets.h.example firmware/esp32_telemetria/secrets.h
+cd backend
+./mvnw spring-boot:run
 ```
 
-Edite com suas credenciais reais (o arquivo está no `.gitignore` e nunca será commitado):
+`secrets.h` e `application.properties` estão no `.gitignore` e nunca devem ser versionados.
 
-```cpp
-#define WIFI_SSID     "nome-da-sua-rede"
-#define WIFI_PASSWORD "sua-senha-wifi"
-#define SERVER_URL    "http://192.168.x.x:8081/api/sensor/enviar"
+---
+
+## 📁 Estrutura do repositório
+
+```
+firmware/
+  bmp_aht10/          → firmware da estação (BMP280 + AHT10 + AHT30 + ENS160 + microSD)
+backend/              → API Spring Boot (Java 21, Maven, Dockerfile para o Render)
+google-sheets/        → Google Apps Script que recebe os dados na planilha
+docs/relatorios/      → relatório técnico de funcionamento
 ```
 
-> **Nota:** se o IP do computador mudar, atualize `SERVER_URL` no `secrets.h` e recompile. Use `ipconfig` (Windows) para verificar o IPv4 atual.
+---
+
+## 🚧 Limitações e próximos passos
+
+- **Reenvio automático:** hoje o microSD é um registro local, não uma fila. As leituras que falham no envio não são reenviadas.
+- **Timestamp local:** o CSV do cartão não tem data e hora absolutas (falta RTC ou NTP).
+- **TLS:** o ESP32 usa `setInsecure()`, então a conexão é cifrada, mas o certificado do servidor não é validado.
+- **Abrigo ventilado** separando o ENS160 e o ESP32 dos sensores de temperatura.
+- **Medição em três alturas**, como recomenda a ASHRAE 55 para conforto térmico (0,1 m, 1,1 m e 1,7 m).
+- **Aplicar a correção do AHT30 no firmware**, depois de validá-la em mais ambientes e épocas do ano.
+- **Integração com o modelo BIM** do campus via Dynamo/Revit, no projeto FM-BIM.
+
+---
+
+## 👤 Autor
+
+**João Paulo Negreiros**, bolsista BIA, UFC Campus Russas
+Orientador: Prof. Luiz Carlos Magalhães Olímpio

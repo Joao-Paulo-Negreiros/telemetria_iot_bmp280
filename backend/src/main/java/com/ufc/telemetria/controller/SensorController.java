@@ -10,6 +10,7 @@ import com.ufc.telemetria.service.GoogleSheetsService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -17,6 +18,8 @@ import org.springframework.http.ResponseEntity;
 
 import org.springframework.web.bind.annotation.*;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.List;
 
 @CrossOrigin(origins = "*")
@@ -30,6 +33,12 @@ public class SensorController {
     private final SensorRepository repository;
     private final ValidacaoRepository validacaoRepository;
     private final GoogleSheetsService googleSheetsService;
+
+    // Token exigido para operações destrutivas (ex.: /limpar).
+    // Definido pela variável de ambiente APP_ADMIN_TOKEN no Render.
+    // Se estiver vazio, a operação fica desativada.
+    @Value("${app.admin.token:}")
+    private String adminToken;
 
     public SensorController(
             SensorRepository repository,
@@ -106,7 +115,21 @@ public class SensorController {
     }
 
     @DeleteMapping("/limpar")
-    public ResponseEntity<String> limparBanco() {
+    public ResponseEntity<String> limparBanco(
+            @RequestHeader(value = "X-Admin-Token", required = false) String token) {
+
+        if (adminToken == null || adminToken.isBlank()) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body("Operacao desativada: APP_ADMIN_TOKEN nao configurado.");
+        }
+
+        if (token == null || !MessageDigest.isEqual(
+                adminToken.getBytes(StandardCharsets.UTF_8),
+                token.getBytes(StandardCharsets.UTF_8))) {
+            logger.warn("Tentativa de limpar o banco com token invalido.");
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body("Token de administrador invalido.");
+        }
 
         repository.deleteAll();
 

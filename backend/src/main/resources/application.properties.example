@@ -22,3 +22,11 @@ spring.jpa.properties.hibernate.format_sql=true
 # INTEGRAÇÕES EXTERNAS
 # ====================================================
 google.script.url=<SUA_URL_DO_GOOGLE_APPS_SCRIPT>
+
+# ====================================================
+# SEGURANÇA
+# ====================================================
+# Token exigido no cabeçalho X-Admin-Token para DELETE /api/sensor/limpar.
+# Em produção, defina a variável de ambiente APP_ADMIN_TOKEN no Render.
+# Se ficar vazio, a rota /limpar fica desativada.
+app.admin.token=

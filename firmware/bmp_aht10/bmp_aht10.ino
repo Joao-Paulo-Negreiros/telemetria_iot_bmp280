@@ -1,90 +1,508 @@
 /*
- * Telemetria BIA — Firmware ESP32
- * Sensores: BMP280 + AHT10 + AHT30 + ENS160 + Cartão SD + Deep Sleep
- * Arquitetura: 2 Barramentos I2C independentes
- *   - Wire = I2C0, GPIO 21/22
- *   - I2C_Secundario = I2C1, GPIO 16/17
+ * ============================================================
+ * TELEMETRIA BIA — FIRMWARE ESP32
+ * ============================================================
+ *
+ * Sensores:
+ *   - BMP280
+ *   - AHT10
+ *   - AHT30
+ *   - ENS160
+ *
+ * Outros:
+ *   - MicroSD
+ *   - Wi-Fi
+ *   - Deep Sleep
+ *
+ * Arquitetura I2C:
+ *   - I2C principal: Wire
+ *       SDA = GPIO 21
+ *       SCL = GPIO 22
+ *
+ *   - I2C secundário: I2C_Secundario
+ *       SDA = GPIO 16
+ *       SCL = GPIO 17
+ *
+ * MicroSD:
+ *   - CS   = GPIO 4
+ *   - SCK  = GPIO 18
+ *   - MISO = GPIO 19
+ *   - MOSI = GPIO 23
+ *
+ * ENS160:
+ *   - Biblioteca: ScioSense_ENS16x
+ *   - Endereço: 0x53
+ *
+ * Deep Sleep:
+ *   - 120 segundos (campanha de novembro de 2026)
+ *
  * Data: 25/09/2026
+ * ============================================================
  */
+
+// ============================================================
+// BIBLIOTECAS
+// ============================================================
 
 #include <WiFi.h>
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
+
 #include <Wire.h>
+
 #include <Adafruit_BMP280.h>
 #include <Adafruit_AHTX0.h>
-#include "ScioSense_ENS160.h"
+
+#include <ScioSense_ENS16x.h>
+
 #include <SPI.h>
 #include <SD.h>
+
 #include "esp_sleep.h"
 #include "secrets.h"
 
-// ====================================================
-// CONFIGURAÇÃO DO DEEP SLEEP
-// ====================================================
+// ============================================================
+// CONFIGURAÇÕES GERAIS
+// ============================================================
 
-#define TEMPO_SONO_SEGUNDOS 300
-#define uS_PARA_S 1000000ULL
+#define TEMPO_SONO_SEGUNDOS 120
+#define US_PARA_S 1000000ULL
 
-// ====================================================
-// BARRAMENTO I2C SECUNDÁRIO
-// ====================================================
-// O AHT10 fica isolado neste barramento para evitar
-// conflito de endereço I2C com o AHT30.
+// ============================================================
+// I2C SECUNDÁRIO
+// ============================================================
 
 #define I2C_SEC_SDA 16
 #define I2C_SEC_SCL 17
 
-// ====================================================
+// ============================================================
+// ENDEREÇOS DO ENS160
+// ============================================================
+
+#define ENS160_ENDERECO_PRINCIPAL 0x53
+#define ENS160_ENDERECO_ALTERNATIVO 0x52
+
+// ============================================================
 // CONTADOR DE CICLOS
-// ====================================================
-// Esta variável permanece na memória RTC e sobrevive
-// ao Deep Sleep.
+// ============================================================
 
 RTC_DATA_ATTR int contadorCiclos = 0;
 
-// ====================================================
-// CREDENCIAIS / SERVIDOR
-// ====================================================
+// ============================================================
+// CONFIGURAÇÃO DE REDE
+// ============================================================
 
 const char* ssid = WIFI_SSID;
 const char* password = WIFI_PASSWORD;
 const char* serverUrl = SERVER_URL;
 
-// ====================================================
-// OBJETOS DOS BARRAMENTOS I2C
-// ====================================================
+// ============================================================
+// OBJETOS I2C
+// ============================================================
 
-// Segundo controlador físico I2C do ESP32
+// I2C secundário
 TwoWire I2C_Secundario = TwoWire(1);
 
-// ====================================================
-// SENSORES
-// ====================================================
+// ============================================================
+// OBJETOS DOS SENSORES
+// ============================================================
 
-// BMP280 e AHT30 utilizam o barramento principal
-// Wire = GPIO 21 (SDA) / GPIO 22 (SCL)
+// BMP280 -> I2C principal
 Adafruit_BMP280 bmp;
+
+// AHT30 -> I2C principal
 Adafruit_AHTX0 aht30;
 
-// ENS160 está no mesmo barramento principal
-ScioSense_ENS160 ens160(ENS160_I2CADDR_1);
+// ENS160 -> I2C principal
+ENS160 ens160;
 
-// AHT10 utiliza o barramento secundário
+// AHT10 -> I2C secundário
 Adafruit_AHTX0 aht10;
 
-// ====================================================
+// ============================================================
 // MICROSD
-// ====================================================
+// ============================================================
 
 const int SD_CS_PIN = 4;
 const char* LOG_FILE = "/dados.csv";
 
 bool sdDisponivel = false;
 
-// ====================================================
-// GRAVAÇÃO NO CARTÃO SD
-// ====================================================
+// ============================================================
+// FUNÇÃO: MOSTRAR STATUS DO ENS160
+// ============================================================
+
+void mostrarStatusENS160() {
+
+  Ens16x_DeviceStatus status =
+    ens160.getDeviceStatus();
+
+  // Os bits 3 e 2 representam o VALIDITY FLAG:
+  //
+  // 0 = operação normal
+  // 1 = warm-up
+  // 2 = initial start-up
+  // 3 = saída inválida
+
+  uint8_t validade =
+    (status &
+     (ENS16X_DEVICE_STATUS_VALID_HIGH |
+      ENS16X_DEVICE_STATUS_VALID_LOW)) >> 2;
+
+  Serial.println();
+  Serial.println(
+    "----- STATUS DO ENS160 -----"
+  );
+
+  // ----------------------------------------------------------
+  // Status completo em binário
+  // ----------------------------------------------------------
+
+  Serial.print(
+    "Device Status: 0b"
+  );
+
+  for (int bit = 7; bit >= 0; bit--) {
+
+    Serial.print(
+      (status >> bit) & 0x01
+    );
+  }
+
+  Serial.println();
+
+  // ----------------------------------------------------------
+  // Validity Flag
+  // ----------------------------------------------------------
+
+  Serial.print(
+    "Validity Flag: "
+  );
+
+  Serial.println(
+    validade
+  );
+
+  switch (validade) {
+
+    case 0:
+
+      Serial.println(
+        "Estado: OPERACAO NORMAL"
+      );
+
+      break;
+
+    case 1:
+
+      Serial.println(
+        "Estado: WARM-UP"
+      );
+
+      break;
+
+    case 2:
+
+      Serial.println(
+        "Estado: INITIAL START-UP"
+      );
+
+      break;
+
+    case 3:
+
+      Serial.println(
+        "Estado: SAIDA INVALIDA"
+      );
+
+      break;
+
+    default:
+
+      Serial.println(
+        "Estado: DESCONHECIDO"
+      );
+
+      break;
+  }
+
+  // ----------------------------------------------------------
+  // Sensor ativo
+  // ----------------------------------------------------------
+
+  Serial.print(
+    "Sensor ativo: "
+  );
+
+  if (
+    status &
+    ENS16X_DEVICE_STATUS_ACTIVE
+  ) {
+
+    Serial.println(
+      "SIM"
+    );
+
+  } else {
+
+    Serial.println(
+      "NAO"
+    );
+  }
+
+  // ----------------------------------------------------------
+  // Erro
+  // ----------------------------------------------------------
+
+  Serial.print(
+    "Erro no sensor: "
+  );
+
+  if (
+    status &
+    ENS16X_DEVICE_STATUS_ERROR
+  ) {
+
+    Serial.println(
+      "SIM"
+    );
+
+  } else {
+
+    Serial.println(
+      "NAO"
+    );
+  }
+
+  // ----------------------------------------------------------
+  // Novo dado
+  // ----------------------------------------------------------
+
+  Serial.print(
+    "Novo dado disponivel: "
+  );
+
+  if (
+    status &
+    ENS16X_DEVICE_STATUS_NEW_DATA
+  ) {
+
+    Serial.println(
+      "SIM"
+    );
+
+  } else {
+
+    Serial.println(
+      "NAO"
+    );
+  }
+
+  Serial.println(
+    "----------------------------"
+  );
+}
+
+// ============================================================
+// FUNÇÃO: INICIALIZAR ENS160
+// ============================================================
+//
+// IMPORTANTE:
+//
+// begin() configura a comunicação I2C.
+//
+// init() é necessário para inicializar o dispositivo,
+// ler PART_ID / versão e validar o ENS160.
+//
+// Não substituímos init() por isConnected(), pois
+// isConnected() depende das informações carregadas
+// durante a inicialização.
+// ============================================================
+
+bool inicializarENS160() {
+
+  Serial.println();
+
+  Serial.println(
+    "Inicializando ENS160 com biblioteca ScioSense_ENS16x..."
+  );
+
+  // ----------------------------------------------------------
+  // Tenta endereço principal: 0x53
+  // ----------------------------------------------------------
+
+  Serial.println(
+    "Tentando endereco 0x53..."
+  );
+
+  ens160.begin(
+    &Wire,
+    ENS160_ENDERECO_PRINCIPAL
+  );
+
+  delay(100);
+
+  if (
+    ens160.init()
+  ) {
+
+    Serial.println(
+      "ENS160 detectado no endereco 0x53."
+    );
+
+    return true;
+  }
+
+  // ----------------------------------------------------------
+  // Tenta endereço alternativo: 0x52
+  // ----------------------------------------------------------
+
+  Serial.println(
+    "ENS160 nao respondeu em 0x53."
+  );
+
+  Serial.println(
+    "Tentando endereco 0x52..."
+  );
+
+  ens160.begin(
+    &Wire,
+    ENS160_ENDERECO_ALTERNATIVO
+  );
+
+  delay(100);
+
+  if (
+    ens160.init()
+  ) {
+
+    Serial.println(
+      "ENS160 detectado no endereco 0x52."
+    );
+
+    return true;
+  }
+
+  // ----------------------------------------------------------
+  // Falha
+  // ----------------------------------------------------------
+
+  Serial.println(
+    "ERRO: ENS160 nao foi inicializado."
+  );
+
+  return false;
+}
+
+// ============================================================
+// FUNÇÃO: INICIALIZAR MICROSD
+// ============================================================
+
+bool inicializarSD() {
+
+  Serial.println();
+
+  Serial.println(
+    "Inicializando cartao SD..."
+  );
+
+  // ----------------------------------------------------------
+  // Configuração SPI
+  // ----------------------------------------------------------
+
+  SPI.begin(
+    18,          // SCK
+    19,          // MISO
+    23,          // MOSI
+    SD_CS_PIN    // CS
+  );
+
+  pinMode(
+    SD_CS_PIN,
+    OUTPUT
+  );
+
+  digitalWrite(
+    SD_CS_PIN,
+    HIGH
+  );
+
+  // ----------------------------------------------------------
+  // Primeira tentativa: 20 MHz
+  // ----------------------------------------------------------
+
+  Serial.println(
+    "Tentativa 1: SPI a 20 MHz..."
+  );
+
+  if (
+    SD.begin(
+      SD_CS_PIN,
+      SPI,
+      20000000
+    )
+  ) {
+
+    Serial.println(
+      "Cartao SD detectado com sucesso."
+    );
+
+    return true;
+  }
+
+  Serial.println(
+    "Primeira tentativa falhou."
+  );
+
+  // ----------------------------------------------------------
+  // Finaliza tentativa anterior
+  // ----------------------------------------------------------
+
+  SD.end();
+
+  delay(100);
+
+  // ----------------------------------------------------------
+  // Segunda tentativa: 4 MHz
+  // ----------------------------------------------------------
+
+  Serial.println(
+    "Tentativa 2: SPI a 4 MHz..."
+  );
+
+  if (
+    SD.begin(
+      SD_CS_PIN,
+      SPI,
+      4000000
+    )
+  ) {
+
+    Serial.println(
+      "Cartao SD detectado com SPI a 4 MHz."
+    );
+
+    return true;
+  }
+
+  // ----------------------------------------------------------
+  // Falha definitiva
+  // ----------------------------------------------------------
+
+  Serial.println(
+    "ERRO: Cartao SD nao foi detectado."
+  );
+
+  Serial.println(
+    "Verifique alimentacao, CS, SCK, MISO, MOSI e cartao."
+  );
+
+  return false;
+}
+
+// ============================================================
+// FUNÇÃO: GRAVAR LEITURA NO SD
+// ============================================================
 
 void logNoSD(
   float tempBMP,
@@ -97,81 +515,121 @@ void logNoSD(
   int tvoc
 ) {
 
-  if (!sdDisponivel) {
+  if (
+    !sdDisponivel
+  ) {
+
     return;
   }
 
-  // Cria o arquivo caso ainda não exista
-  if (!SD.exists(LOG_FILE)) {
+  // ----------------------------------------------------------
+  // Cria arquivo caso não exista
+  // ----------------------------------------------------------
 
-    Serial.println("Arquivo nao existe. Criando agora...");
+  if (
+    !SD.exists(LOG_FILE)
+  ) {
 
-    File temp = SD.open(LOG_FILE, FILE_WRITE);
+    Serial.println(
+      "Arquivo dados.csv nao existe. Criando..."
+    );
 
-    if (temp) {
-
-      temp.println(
-        "ciclo;millis;tempBMP;pressao;tempAHT10;umidAHT10;tempAHT30;umidAHT30;eco2;tvoc"
+    File arquivoCabecalho =
+      SD.open(
+        LOG_FILE,
+        FILE_WRITE
       );
 
-      temp.close();
+    if (
+      arquivoCabecalho
+    ) {
+
+      arquivoCabecalho.println(
+        "ciclo;millis;tempBMP;pressao;"
+        "tempAHT10;umidAHT10;"
+        "tempAHT30;umidAHT30;"
+        "eco2;tvoc"
+      );
+
+      arquivoCabecalho.close();
 
     } else {
 
-      Serial.println("Erro critico: Falha ao criar arquivo no SD.");
+      Serial.println(
+        "Erro: nao foi possivel criar dados.csv."
+      );
 
+      return;
     }
   }
 
-  // Abre o arquivo para adicionar uma nova linha
-  File arquivo = SD.open(LOG_FILE, FILE_APPEND);
+  // ----------------------------------------------------------
+  // Abre arquivo para acrescentar dados
+  // ----------------------------------------------------------
 
-  if (arquivo) {
+  File arquivo =
+    SD.open(
+      LOG_FILE,
+      FILE_APPEND
+    );
 
-    arquivo.print(contadorCiclos);
-    arquivo.print(";");
+  if (
+    !arquivo
+  ) {
 
-    arquivo.print(millis());
-    arquivo.print(";");
+    Serial.println(
+      "Erro: nao foi possivel abrir dados.csv para escrita."
+    );
 
-    arquivo.print(tempBMP, 2);
-    arquivo.print(";");
-
-    arquivo.print(pressao, 2);
-    arquivo.print(";");
-
-    arquivo.print(tempAHT10, 2);
-    arquivo.print(";");
-
-    arquivo.print(umidAHT10, 2);
-    arquivo.print(";");
-
-    arquivo.print(tempAHT30, 2);
-    arquivo.print(";");
-
-    arquivo.print(umidAHT30, 2);
-    arquivo.print(";");
-
-    arquivo.print(eco2);
-    arquivo.print(";");
-
-    arquivo.println(tvoc);
-
-    arquivo.close();
-
-    Serial.println("Leitura gravada no SD.");
-
-  } else {
-
-    Serial.println("Erro: Nao foi possivel abrir o arquivo no SD.");
-
+    return;
   }
+
+  // ----------------------------------------------------------
+  // Grava os dados
+  // ----------------------------------------------------------
+
+  arquivo.print(contadorCiclos);
+  arquivo.print(";");
+
+  arquivo.print(millis());
+  arquivo.print(";");
+
+  arquivo.print(tempBMP, 2);
+  arquivo.print(";");
+
+  arquivo.print(pressao, 2);
+  arquivo.print(";");
+
+  arquivo.print(tempAHT10, 2);
+  arquivo.print(";");
+
+  arquivo.print(umidAHT10, 2);
+  arquivo.print(";");
+
+  arquivo.print(tempAHT30, 2);
+  arquivo.print(";");
+
+  arquivo.print(umidAHT30, 2);
+  arquivo.print(";");
+
+  arquivo.print(eco2);
+  arquivo.print(";");
+
+  arquivo.println(tvoc);
+
+  arquivo.close();
+
+  Serial.println(
+    "Leitura gravada no SD."
+  );
 }
 
-// ====================================================
-// ENVIO DO PAYLOAD ÚNICO
-// ====================================================
-// Um ciclo = um único POST contendo todas as grandezas.
+// ============================================================
+// FUNÇÃO: ENVIAR LEITURA ÚNICA
+// ============================================================
+//
+// Cada ciclo gera apenas UM POST.
+//
 
 void enviarLeituraUnica(
   float tempBMP,
@@ -184,8 +642,10 @@ void enviarLeituraUnica(
   int tvoc
 ) {
 
-  // Primeiro salva localmente no SD
-  // Isso garante o backup antes da tentativa HTTP.
+  // ----------------------------------------------------------
+  // Backup local primeiro
+  // ----------------------------------------------------------
+
   logNoSD(
     tempBMP,
     pressao,
@@ -197,272 +657,461 @@ void enviarLeituraUnica(
     tvoc
   );
 
-  // Verifica se o Wi-Fi está conectado
-  if (WiFi.status() == WL_CONNECTED) {
+  // ----------------------------------------------------------
+  // Verifica conexão Wi-Fi
+  // ----------------------------------------------------------
 
-    WiFiClientSecure client;
+  if (
+    WiFi.status() != WL_CONNECTED
+  ) {
 
-    // Mantido para o teste atual.
-    // Futuramente pode ser substituído pela validação
-    // do certificado CA do servidor.
-    client.setInsecure();
+    Serial.println(
+      "Wi-Fi indisponivel. Leitura ficou apenas no SD."
+    );
 
-    HTTPClient http;
+    return;
+  }
 
-    // Timeout de até 60 segundos para tolerar
-    // eventual inicialização lenta do backend em nuvem.
-    http.setTimeout(60000);
+  // ----------------------------------------------------------
+  // Cliente HTTPS
+  // ----------------------------------------------------------
 
-    if (!http.begin(client, serverUrl)) {
+  WiFiClientSecure client;
 
-      Serial.println("Erro ao iniciar conexao HTTP.");
-      return;
+  // Mantido para o teste atual.
+  // Futuramente pode ser substituído por certificado CA.
 
-    }
+  client.setInsecure();
 
-    http.addHeader("Content-Type", "application/json");
+  HTTPClient http;
 
-    // ====================================================
-    // MONTA O JSON
-    // ====================================================
+  http.setTimeout(
+    60000
+  );
 
-    String json = "{";
+  // ----------------------------------------------------------
+  // Inicializa HTTP
+  // ----------------------------------------------------------
 
-    json += "\"temperaturaBmp\":" + String(tempBMP, 2) + ",";
-    json += "\"pressao\":" + String(pressao, 2) + ",";
-    json += "\"temperaturaAht\":" + String(tempAHT10, 2) + ",";
-    json += "\"umidade\":" + String(umidAHT10, 2) + ",";
-    json += "\"temperaturaAht30\":" + String(tempAHT30, 2) + ",";
-    json += "\"umidadeAht30\":" + String(umidAHT30, 2) + ",";
-    json += "\"eco2\":" + String(eco2) + ",";
-    json += "\"tvoc\":" + String(tvoc);
+  if (
+    !http.begin(
+      client,
+      serverUrl
+    )
+  ) {
 
-    json += "}";
+    Serial.println(
+      "Erro ao iniciar conexao HTTPS."
+    );
 
-    Serial.println("=====================================");
-    Serial.println("Payload enviado:");
-    Serial.println(json);
-    Serial.println("=====================================");
+    return;
+  }
 
-    // ====================================================
-    // ENVIO
-    // ====================================================
+  http.addHeader(
+    "Content-Type",
+    "application/json"
+  );
 
-    int resposta = http.POST(json);
+  // ----------------------------------------------------------
+  // Monta JSON
+  // ----------------------------------------------------------
 
-    Serial.print("Payload Unico -> HTTPS Status: ");
-    Serial.println(resposta);
+  String json = "{";
 
-    if (resposta > 0) {
+  json +=
+    "\"temperaturaBmp\":" +
+    String(
+      tempBMP,
+      2
+    ) +
+    ",";
 
-      String payloadResposta = http.getString();
+  json +=
+    "\"pressao\":" +
+    String(
+      pressao,
+      2
+    ) +
+    ",";
 
-      Serial.print("Resposta da API: ");
-      Serial.println(payloadResposta);
+  json +=
+    "\"temperaturaAht\":" +
+    String(
+      tempAHT10,
+      2
+    ) +
+    ",";
 
-    } else {
+  json +=
+    "\"umidade\":" +
+    String(
+      umidAHT10,
+      2
+    ) +
+    ",";
 
-      Serial.print("Falha na requisicao. Erro: ");
-      Serial.println(http.errorToString(resposta).c_str());
+  json +=
+    "\"temperaturaAht30\":" +
+    String(
+      tempAHT30,
+      2
+    ) +
+    ",";
 
-    }
+  json +=
+    "\"umidadeAht30\":" +
+    String(
+      umidAHT30,
+      2
+    ) +
+    ",";
 
-    http.end();
+  json +=
+    "\"eco2\":" +
+    String(
+      eco2
+    ) +
+    ",";
+
+  json +=
+    "\"tvoc\":" +
+    String(
+      tvoc
+    );
+
+  json += "}";
+
+  // ----------------------------------------------------------
+  // Exibe payload
+  // ----------------------------------------------------------
+
+  Serial.println();
+
+  Serial.println(
+    "====================================="
+  );
+
+  Serial.println(
+    "Payload enviado:"
+  );
+
+  Serial.println(
+    json
+  );
+
+  Serial.println(
+    "====================================="
+  );
+
+  // ----------------------------------------------------------
+  // POST
+  // ----------------------------------------------------------
+
+  int resposta =
+    http.POST(
+      json
+    );
+
+  Serial.print(
+    "Payload Unico -> HTTPS Status: "
+  );
+
+  Serial.println(
+    resposta
+  );
+
+  // ----------------------------------------------------------
+  // Resposta do backend
+  // ----------------------------------------------------------
+
+  if (
+    resposta > 0
+  ) {
+
+    String respostaServidor =
+      http.getString();
+
+    Serial.print(
+      "Resposta da API: "
+    );
+
+    Serial.println(
+      respostaServidor
+    );
 
   } else {
 
-    Serial.println(
-      "Wi-Fi indisponivel, leitura gravada apenas no SD."
+    Serial.print(
+      "Falha na requisicao. Erro: "
     );
 
+    Serial.println(
+      http.errorToString(
+        resposta
+      ).c_str()
+    );
   }
+
+  http.end();
 }
 
-// ====================================================
+// ============================================================
 // SETUP
-// ====================================================
+// ============================================================
 
 void setup() {
 
-  Serial.begin(115200);
+  // ==========================================================
+  // SERIAL
+  // ==========================================================
+
+  Serial.begin(
+    115200
+  );
+
   delay(200);
 
-  // ====================================================
+  // ==========================================================
   // CONTADOR
-  // ====================================================
+  // ==========================================================
 
   contadorCiclos++;
 
   Serial.println();
-  Serial.println("=====================================");
-  Serial.print("Ciclo numero: ");
-  Serial.println(contadorCiclos);
 
-  // ====================================================
-  // I2C
-  // ====================================================
+  Serial.println(
+    "====================================="
+  );
 
-  // Barramento principal
-  // GPIO 21 = SDA
-  // GPIO 22 = SCL
-  Wire.begin(21, 22);
+  Serial.print(
+    "Ciclo numero: "
+  );
 
-  // Barramento secundário
-  // GPIO 16 = SDA
-  // GPIO 17 = SCL
+  Serial.println(
+    contadorCiclos
+  );
+
+  Serial.println(
+    "====================================="
+  );
+
+  // ==========================================================
+  // I2C PRINCIPAL
+  // ==========================================================
+
+  Serial.println(
+    "Inicializando I2C principal..."
+  );
+
+  Wire.begin(
+    21,
+    22
+  );
+
+  // ==========================================================
+  // I2C SECUNDÁRIO
+  // ==========================================================
+
+  Serial.println(
+    "Inicializando I2C secundario..."
+  );
+
   I2C_Secundario.begin(
     I2C_SEC_SDA,
     I2C_SEC_SCL
   );
 
-  // ====================================================
+  // ==========================================================
   // BMP280
-  // ====================================================
+  // ==========================================================
 
-  if (!bmp.begin(0x76)) {
+  Serial.println();
 
-    Serial.println(
-      "Erro: BMP280 nao detectado no I2C Principal!"
-    );
+  Serial.println(
+    "Inicializando BMP280..."
+  );
 
-  } else {
+  if (
+    bmp.begin(0x76)
+  ) {
 
     Serial.println(
       "Sensor BMP280 detectado com sucesso!"
     );
 
-  }
-
-  // ====================================================
-  // AHT30
-  // ====================================================
-
-  if (!aht30.begin(&Wire)) {
+  } else {
 
     Serial.println(
-      "Erro: AHT30 nao detectado no I2C Principal!"
+      "ERRO: BMP280 nao detectado."
     );
+  }
 
-  } else {
+  // ==========================================================
+  // AHT30
+  // ==========================================================
+
+  Serial.println();
+
+  Serial.println(
+    "Inicializando AHT30..."
+  );
+
+  if (
+    aht30.begin(&Wire)
+  ) {
 
     Serial.println(
       "Sensor AHT30 detectado com sucesso!"
     );
 
+  } else {
+
+    Serial.println(
+      "ERRO: AHT30 nao detectado."
+    );
   }
 
-  // ====================================================
+  // ==========================================================
   // ENS160
-  // ====================================================
+  // ==========================================================
 
-  if (!ens160.begin()) {
+  bool ens160Disponivel =
+    inicializarENS160();
+
+  if (
+    ens160Disponivel
+  ) {
+
+    Serial.println();
 
     Serial.println(
-      "Erro: ENS160 nao detectado no I2C Principal!"
+      "Configurando ENS160 em modo Standard..."
     );
 
-  } else {
+    Result resultadoModo =
+      ens160.startStandardMeasure();
 
-    Serial.println(
-      "Sensor ENS160 detectado com sucesso!"
-    );
+    if (
+      resultadoModo == RESULT_OK
+    ) {
 
-    // Modo de operação padrão
-    ens160.setMode(ENS160_OPMODE_STD);
+      Serial.println(
+        "ENS160 entrou em modo Standard."
+      );
+
+    } else {
+
+      Serial.print(
+        "ERRO ao iniciar modo Standard. Codigo: "
+      );
+
+      Serial.println(
+        resultadoModo
+      );
+    }
 
   }
 
-  // ====================================================
+  // ==========================================================
   // AHT10
-  // ====================================================
+  // ==========================================================
 
-  if (!aht10.begin(&I2C_Secundario)) {
+  Serial.println();
 
-    Serial.println(
-      "Erro: AHT10 nao detectado no I2C Secundario!"
-    );
+  Serial.println(
+    "Inicializando AHT10..."
+  );
 
-  } else {
+  if (
+    aht10.begin(
+      &I2C_Secundario
+    )
+  ) {
 
     Serial.println(
       "Sensor AHT10 detectado com sucesso!"
     );
 
-  }
-
-  // ====================================================
-  // CARTÃO SD
-  // ====================================================
-
-  SPI.begin(
-    18,  // SCK
-    19,  // MISO
-    23,  // MOSI
-    SD_CS_PIN
-  );
-
-  if (!SD.begin(SD_CS_PIN)) {
-
-    Serial.println(
-      "Aviso: Cartao SD nao detectado. Log desativado."
-    );
-
-    sdDisponivel = false;
-
   } else {
 
-    sdDisponivel = true;
-
     Serial.println(
-      "Cartao SD detectado com sucesso."
+      "ERRO: AHT10 nao detectado."
     );
-
   }
 
-  // ====================================================
+  // ==========================================================
+  // MICROSD
+  // ==========================================================
+
+  sdDisponivel =
+    inicializarSD();
+
+  // ==========================================================
   // WI-FI
-  // ====================================================
+  // ==========================================================
 
-  WiFi.begin(ssid, password);
+  Serial.println();
 
-  Serial.print("Conectando ao Wi-Fi");
+  Serial.println(
+    "Conectando ao Wi-Fi..."
+  );
 
-  unsigned long inicioTentativa = millis();
+  WiFi.begin(
+    ssid,
+    password
+  );
+
+  unsigned long inicioWiFi =
+    millis();
 
   while (
     WiFi.status() != WL_CONNECTED &&
-    millis() - inicioTentativa < 15000
+    millis() - inicioWiFi < 15000
   ) {
 
     delay(500);
-    Serial.print(".");
 
+    Serial.print(".");
   }
 
-  if (WiFi.status() == WL_CONNECTED) {
+  Serial.println();
 
-    Serial.println();
-    Serial.println("Conectado ao Wi-Fi!");
+  if (
+    WiFi.status() == WL_CONNECTED
+  ) {
+
+    Serial.println(
+      "Conectado ao Wi-Fi!"
+    );
+
+    Serial.print(
+      "IP local: "
+    );
+
+    Serial.println(
+      WiFi.localIP()
+    );
 
   } else {
 
-    Serial.println();
-    Serial.println("Falha na conexao Wi-Fi.");
-
+    Serial.println(
+      "Falha na conexao Wi-Fi."
+    );
   }
 
-  // ====================================================
+  // ==========================================================
   // LEITURA DO BMP280
-  // ====================================================
+  // ==========================================================
 
-  float tempBMP = bmp.readTemperature();
+  float tempBMP =
+    bmp.readTemperature();
 
   float pressaoBMP =
     bmp.readPressure() / 100.0F;
 
-  // ====================================================
+  // ==========================================================
   // LEITURA DO AHT10
-  // ====================================================
+  // ==========================================================
 
   sensors_event_t hum10;
   sensors_event_t temp10;
@@ -478,9 +1127,9 @@ void setup() {
   float umidAHT10 =
     hum10.relative_humidity;
 
-  // ====================================================
+  // ==========================================================
   // LEITURA DO AHT30
-  // ====================================================
+  // ==========================================================
 
   sensors_event_t hum30;
   sensors_event_t temp30;
@@ -496,43 +1145,110 @@ void setup() {
   float umidAHT30 =
     hum30.relative_humidity;
 
-  // ====================================================
+  // ==========================================================
   // LEITURA DO ENS160
-  // ====================================================
+  // ==========================================================
 
   int eco2Val = 0;
   int tvocVal = 0;
 
-  unsigned long esperaENS = millis();
-
-  // Aguarda até 1,5 segundo para o ENS160 disponibilizar leitura
-  while (
-    !ens160.available() &&
-    millis() - esperaENS < 1500
+  if (
+    ens160Disponivel
   ) {
 
-    delay(50);
+    Serial.println();
 
-  }
+    Serial.println(
+      "Aguardando nova leitura do ENS160..."
+    );
 
-  if (ens160.available()) {
+    // Aguarda o tempo de resposta
+    // especificado para o modo Standard.
+    ens160.wait();
 
-    ens160.measure(true);
+    // Atualiza os dados internos da biblioteca.
+    Result resultadoENS =
+      ens160.update();
 
-    eco2Val = ens160.geteCO2();
-    tvocVal = ens160.getTVOC();
+    if (
+      resultadoENS == RESULT_OK
+    ) {
+
+      Serial.println(
+        "Leitura do ENS160 realizada com sucesso."
+      );
+
+      // ------------------------------------------------------
+      // Mostra o status real do sensor
+      // ------------------------------------------------------
+
+      mostrarStatusENS160();
+
+      // ------------------------------------------------------
+      // Obtém eCO2 e TVOC
+      // ------------------------------------------------------
+
+      eco2Val =
+        ens160.getEco2();
+
+      tvocVal =
+        ens160.getTvoc();
+
+      Serial.print(
+        "eCO2: "
+      );
+
+      Serial.print(
+        eco2Val
+      );
+
+      Serial.println(
+        " ppm"
+      );
+
+      Serial.print(
+        "TVOC: "
+      );
+
+      Serial.print(
+        tvocVal
+      );
+
+      Serial.println(
+        " ppb"
+      );
+
+    } else {
+
+      Serial.print(
+        "Erro ao atualizar ENS160. Codigo: "
+      );
+
+      Serial.println(
+        resultadoENS
+      );
+
+      // Mesmo em caso de erro,
+      // mostramos o status disponível.
+      mostrarStatusENS160();
+    }
 
   } else {
 
+    Serial.println();
+
     Serial.println(
-      "Aviso: ENS160 nao disponibilizou leitura."
+      "ENS160 indisponivel."
     );
 
+    Serial.println(
+      "eCO2 e TVOC permanecerao em 0."
+    );
   }
 
-  // ====================================================
+  // ==========================================================
   // ENVIO E BACKUP
-  // ====================================================
+  // ==========================================================
 
   enviarLeituraUnica(
     tempBMP,
@@ -545,16 +1261,29 @@ void setup() {
     tvocVal
   );
 
-  // ====================================================
+  // ==========================================================
   // DESLIGA WI-FI
-  // ====================================================
+  // ==========================================================
 
-  WiFi.disconnect(true);
-  WiFi.mode(WIFI_OFF);
+  Serial.println();
 
-  // ====================================================
+  Serial.println(
+    "Desligando Wi-Fi..."
+  );
+
+  WiFi.disconnect(
+    true
+  );
+
+  WiFi.mode(
+    WIFI_OFF
+  );
+
+  // ==========================================================
   // DEEP SLEEP
-  // ====================================================
+  // ==========================================================
+
+  Serial.println();
 
   Serial.print(
     "Entrando em Deep Sleep por "
@@ -571,16 +1300,20 @@ void setup() {
   Serial.flush();
 
   esp_sleep_enable_timer_wakeup(
-    TEMPO_SONO_SEGUNDOS * uS_PARA_S
+    TEMPO_SONO_SEGUNDOS *
+    US_PARA_S
   );
 
   esp_deep_sleep_start();
 }
 
-// ====================================================
+// ============================================================
 // LOOP
-// ====================================================
-// Fica vazio porque todo o ciclo acontece no setup().
+// ============================================================
+//
+// Não utilizado.
+// O ciclo inteiro acontece no setup.
+//
 
 void loop() {
 }
